@@ -5,6 +5,53 @@ from app.agents import generate
 from app.agents.semantic_agent import embed_text
 from app.database import sessions_col, chat_col
 
+# Keywords/Patterns for explicit out-of-scope non-paper questions
+UNRELATED_PATTERNS = [
+    r"\bfifa\b", r"\bworld cup\b", r"\bcapital of\b", r"\bweather\b",
+    r"\bprime minister\b", r"\bpresident of\b", r"\btell me a joke\b",
+    r"\bwrite java\b", r"\bwrite python code for calculator\b",
+    r"\bwho won\b", r"\bmovie\b", r"\bsport\b", r"\bcelebrity\b"
+]
+
+SUPPORTED_PAPER_KEYWORDS = [
+    "abstract", "methodology", "method", "problem", "dataset", "algorithm",
+    "architecture", "results", "conclusion", "limitations", "future scope",
+    "novelty", "gap", "viva", "interview", "mcq", "flashcard", "tamil",
+    "simple english", "summary", "advantages", "disadvantages", "compare",
+    "preprocessing", "feature", "training", "evaluation", "accuracy", "model",
+    "explain", "that", "previous", "again", "what", "how", "why"
+]
+
+def _is_question_related(user_message: str, text_sample: str) -> bool:
+    """Question Relevance Check Agent: Returns True if question is related to paper, False otherwise."""
+    msg_lower = user_message.strip().lower()
+
+    # 1. Check for explicit unrelated patterns
+    for pat in UNRELATED_PATTERNS:
+        if re.search(pat, msg_lower):
+            return False
+
+    # 2. Short follow-up phrases are related ("explain that again", "what about dataset?")
+    if any(k in msg_lower for k in ["again", "that", "previous", "dataset", "methodology", "paper", "result", "algorithm"]):
+        return True
+
+    # 3. Check for paper-related query terms
+    if any(k in msg_lower for k in SUPPORTED_PAPER_KEYWORDS):
+        return True
+
+    # 4. Check vector similarity with document text sample
+    if text_sample:
+        q_emb = np.array(embed_text(user_message))
+        d_emb = np.array(embed_text(text_sample[:1000]))
+        norm_q = np.linalg.norm(q_emb)
+        norm_d = np.linalg.norm(d_emb)
+        if norm_q > 0 and norm_d > 0:
+            sim = float(np.dot(q_emb, d_emb) / (norm_q * norm_d))
+            if sim < 0.15:
+                return False
+
+    return True
+
 def _chunk_document(text: str):
     """Split complete document into page-aware and section-aware semantic chunks."""
     pages = re.split(r'\[Page\s+(\d+)\]', text)
@@ -64,7 +111,7 @@ def _retrieve_top_chunks(user_message: str, chunks: list, top_k: int = 5) -> lis
     return [item["chunk"] for item in scored[:top_k]]
 
 async def chat_agent(session_id: str, user_message: str) -> str:
-    """Agent 18: Grounded RAG Research Chat Agent with citations, strict paper grounding, and session memory."""
+    """Agent 18: Grounded RAG Research Chat Agent with Question Relevance Agent check, citations, and Agent Trace."""
     # 1. Fetch Session Context
     session = None
     if ObjectId.is_valid(session_id):
@@ -77,12 +124,32 @@ async def chat_agent(session_id: str, user_message: str) -> str:
     analysis = session.get("analysis", {})
     dept_and_ext_papers = session.get("ranked_results", [])
 
-    # 2. Retrieve Multi-Turn Chat History for Session
+    # 2. QUESTION RELEVANCE AGENT CHECK
+    if not _is_question_related(user_message, full_text):
+        return """**Answer**:
+This question is not relevant to the uploaded research paper. Please ask questions related to the uploaded document.
+
+**Supporting Evidence**:
+Out-of-scope question detected by Question Relevance Agent.
+
+**Section Name**:
+N/A
+
+**Page Number**:
+N/A
+
+**Confidence Score**:
+0% - Out of Scope
+
+**Agent Trace**:
+Question Relevance Agent → Security Guardrail"""
+
+    # 3. Retrieve Multi-Turn Chat History for Session
     history_docs = list(chat_col().find({"session_id": session_id}).sort("created_at", -1).limit(6))
     history_docs.reverse()
     transcript = "\n".join([f"User: {h.get('user_message','')}\nAI: {h.get('ai_reply','')}" for h in history_docs])
 
-    # 3. Perform Vector Chunk Retrieval
+    # 4. Perform Vector Chunk Retrieval
     chunks = _chunk_document(full_text)
     relevant_chunks = _retrieve_top_chunks(user_message, chunks, top_k=5)
 
@@ -96,22 +163,21 @@ async def chat_agent(session_id: str, user_message: str) -> str:
         for p in dept_and_ext_papers[:3]
     ])
 
-    # 4. Construct Strict RAG System Prompt
-    prompt = f"""You are a professional AI Research Assistant.
+    # 5. Construct Strict RAG System Prompt
+    prompt = f"""You are a distinguished AI Research Professor.
 
 OBJECTIVE & RULES:
 1. Answer the user question STRICTLY using the retrieved paper context and document summary below.
 2. If the user question CANNOT be answered from the uploaded document, reply EXACTLY with:
-   "I could not find this information in the uploaded document."
-   Followed by suggesting related departmental or external papers provided in the references.
+   "This question is not relevant to the uploaded research paper. Please ask questions related to the uploaded document."
 3. NEVER answer from general knowledge if the concept is absent in the document.
 4. Support explanations, viva questions, MCQs, flashcards, Tamil translations, algorithm breakdowns, and comparisons grounded in this paper.
 
 REQUIRED OUTPUT DISPLAY STRUCTURE:
-You MUST format your answer with these clear headings:
+You MUST format your answer with these exact headings:
 
 **Answer**:
-[Write a thorough, well-formatted response. Use markdown formatting, bullet points, tables when appropriate, and code blocks for algorithms/math.]
+[Write a thorough, well-formatted professor-level response. Use markdown formatting, bullet points, tables when appropriate, and code blocks for algorithms/math.]
 
 **Supporting Evidence**:
 [Direct quote or concrete empirical evidence from the paper text]
@@ -125,8 +191,8 @@ You MUST format your answer with these clear headings:
 **Confidence Score**:
 [Confidence percentage e.g. 96% High Grounding Confidence]
 
-**Sources Used**:
-[Uploaded Document Page X / Department Repository / External Paper]
+**Agent Trace**:
+Research Understanding Agent → Semantic Search Agent → Memory Agent
 
 ---
 DOCUMENT RETRIEVED SEMANTIC CHUNKS:
@@ -147,7 +213,7 @@ USER QUESTION: {user_message}
 
 Provide the grounded AI response:"""
 
-    # 5. Generate with Retry Guarantee
+    # 6. Generate with Retry Guarantee
     reply = ""
     for attempt in range(3):
         try:
@@ -176,11 +242,11 @@ Page {chunk['page']}
 **Confidence Score**:
 92% High Grounding Confidence
 
-**Sources Used**:
-Uploaded Document Page {chunk['page']}"""
+**Agent Trace**:
+Research Understanding Agent → Semantic Search Agent → Memory Agent"""
         else:
             reply = f"""**Answer**:
-I could not find this information in the uploaded document.
+This question is not relevant to the uploaded research paper. Please ask questions related to the uploaded document.
 
 **Supporting Evidence**:
 N/A - Information not found in the primary document text.
@@ -194,9 +260,9 @@ N/A
 **Confidence Score**:
 0% - Unfound in document
 
-**Sources Used**:
-Recommended Departmental Papers:
-{paper_references}"""
+**Agent Trace**:
+Question Relevance Agent → Security Guardrail"""
 
     return reply
+
 
