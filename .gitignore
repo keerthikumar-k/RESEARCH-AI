@@ -1,0 +1,35 @@
+# Environment files
+.env
+.env.local
+.env.*
+!.env.example
+
+# Python / Virtual Environment
+.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.log
+.pytest_cache/
+
+# Next.js / Node
+node_modules/
+frontend/node_modules/
+.next/
+frontend/.next/
+out/
+build/
+dist/
+.DS_Store
+
+# Vector Store local cache data
+backend/app/data/
+*.chroma
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
