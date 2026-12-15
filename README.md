@@ -14,6 +14,16 @@ GEMINI_API_KEY=your-actual-gemini-api-key
 SECRET_KEY=your-secure-random-secret
 ```
 
+### Deployment URLs
+
+For the deployed frontend and backend, set this Vercel environment variable and redeploy:
+
+```
+NEXT_PUBLIC_API_URL=https://research-ai-6fad.onrender.com
+```
+
+The production frontend also defaults to this backend URL when the variable is unset. For local development, the frontend continues to use `http://localhost:8000` by default. The current backend CORS configuration already allows requests from the deployed frontend, so no additional backend environment variable is required for this connection.
+
 ### 2. Start with Docker
 
 ```bash
